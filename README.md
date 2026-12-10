@@ -79,7 +79,7 @@ The git tools only read from the repository.
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `git_status` | None. | JSON `{ branch, ahead, behind, entries: [{ status, path }] }`. `branch` is `null` on a detached HEAD. `status` is the two-character porcelain code, such as `" M"` or `"??"`. |
+| `git_status` | None. | JSON `{ branch, ahead, behind, entries: [{ status, path, origPath }] }`. `branch` is `null` on a detached HEAD. `status` is the two-character porcelain code, such as `" M"` or `"??"`. `path` is unquoted. For renames and copies (`R`/`C`), `path` is the new name and `origPath` is the source; `origPath` is `null` for other entries. |
 | `git_log` | `maxCount` integer, 1-500, default `20`; `path` string, only commits that touch it; `since` string, any git date such as `"2 weeks ago"`; `author` string, pattern matched against the author. | JSON array `[{ sha, author, date, subject }]`, newest first. `date` is ISO 8601. |
 | `git_diff` | `ref` string, revision to compare against, such as `HEAD~1` or a branch name; `staged` boolean, default `false`; `path` string; `contextLines` integer, 0-20, default `3`. Without `ref`, unstaged changes are compared with the index and staged changes with HEAD. | Text: unified diff. `ref` may contain only letters, digits and `_./~^@{}-`, and must not start with `-`. |
 | `git_blame` | `path` string, required; `startLine` integer, 1-based, default `1`; `endLine` integer, 1-based and inclusive, default end of file. `startLine` must not exceed `endLine`. | JSON array `[{ line, sha, author, summary, text }]`, one entry per blamed line. |

@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using System.Text.Json;
 
 namespace DotnetMcpToolkit.Git;
@@ -52,7 +53,20 @@ public sealed class GitStatusTool : GitToolBase
             }
             else if (line.Length >= 4)
             {
-                entries.Add(new { status = line[..2], path = Unquote(line[3..]) });
+                var status = line[..2];
+                string path;
+                string? origPath = null;
+
+                if (status.Contains('R') || status.Contains('C'))
+                {
+                    (origPath, path) = SplitRename(line[3..]);
+                }
+                else
+                {
+                    path = Unquote(line[3..]);
+                }
+
+                entries.Add(new { status, path, origPath });
             }
         }
 
@@ -96,14 +110,108 @@ public sealed class GitStatusTool : GitToolBase
         return (local == "HEAD (no branch)" ? null : local, ahead, behind);
     }
 
-    // git C-quotes paths that contain special characters, e.g. "dir/with \"quote\".txt".
-    private static string Unquote(string path)
+    // Rename and copy entries read "old -> new". Each side is C-quoted on its own when needed.
+    // Returns the source as origPath (null if the text has no separator) and the destination as path.
+    private static (string? OrigPath, string Path) SplitRename(string text)
     {
-        if (path.Length >= 2 && path[0] == '"' && path[^1] == '"')
+        const string separator = " -> ";
+
+        var separatorIndex = text.StartsWith('"') ? FindClosingQuote(text) + 1 : text.IndexOf(separator, StringComparison.Ordinal);
+        if (separatorIndex <= 0 || !text.AsSpan(separatorIndex).StartsWith(separator, StringComparison.Ordinal))
         {
-            return path[1..^1].Replace("\\\"", "\"", StringComparison.Ordinal).Replace("\\\\", "\\", StringComparison.Ordinal);
+            return (null, Unquote(text));
         }
 
-        return path;
+        return (Unquote(text[..separatorIndex]), Unquote(text[(separatorIndex + separator.Length)..]));
+    }
+
+    // Index of the quote that closes the C-quoted token starting at index 0, or -1 if there is none.
+    private static int FindClosingQuote(string text)
+    {
+        for (var i = 1; i < text.Length; i++)
+        {
+            if (text[i] == '\\')
+            {
+                i++;
+            }
+            else if (text[i] == '"')
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // git C-quotes paths that contain special characters, e.g. "dir/with \"quote\".txt" or "caf\303\251.txt"
+    // (core.quotepath is on by default, so non-ASCII bytes come out as 3-digit octal). Escaped bytes are collected
+    // and decoded as UTF-8; unknown escapes keep their backslash.
+    private static string Unquote(string path)
+    {
+        if (path.Length < 2 || path[0] != '"' || path[^1] != '"')
+        {
+            return path;
+        }
+
+        var end = path.Length - 1;
+        var result = new StringBuilder(path.Length);
+        var pendingBytes = new List<byte>();
+
+        for (var i = 1; i < end; i++)
+        {
+            var c = path[i];
+
+            if (c == '\\' && i + 1 < end)
+            {
+                var next = path[i + 1];
+
+                if (next is >= '0' and <= '3' && i + 3 < end && IsOctalDigit(path[i + 2]) && IsOctalDigit(path[i + 3]))
+                {
+                    pendingBytes.Add((byte)((next - '0') * 64 + (path[i + 2] - '0') * 8 + (path[i + 3] - '0')));
+                    i += 3;
+                    continue;
+                }
+
+                var escaped = UnquoteEscape(next);
+                if (escaped is not null)
+                {
+                    FlushBytes(result, pendingBytes);
+                    result.Append(escaped.Value);
+                    i++;
+                    continue;
+                }
+            }
+
+            FlushBytes(result, pendingBytes);
+            result.Append(c);
+        }
+
+        FlushBytes(result, pendingBytes);
+        return result.ToString();
+    }
+
+    private static char? UnquoteEscape(char c) => c switch
+    {
+        'a' => '\a',
+        'b' => '\b',
+        't' => '\t',
+        'n' => '\n',
+        'v' => '\v',
+        'f' => '\f',
+        'r' => '\r',
+        '"' => '"',
+        '\\' => '\\',
+        _ => null,
+    };
+
+    private static bool IsOctalDigit(char c) => c is >= '0' and <= '7';
+
+    private static void FlushBytes(StringBuilder result, List<byte> bytes)
+    {
+        if (bytes.Count > 0)
+        {
+            result.Append(Encoding.UTF8.GetString(bytes.ToArray()));
+            bytes.Clear();
+        }
     }
 }

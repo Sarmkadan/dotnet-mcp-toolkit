@@ -81,6 +81,57 @@ public sealed class GitStatusToolTests : IDisposable
     }
 
     [Fact]
+    public async Task InvokeAsync_UntrackedNonAsciiName_ReturnsUnquotedUtf8Path()
+    {
+        _repo.WriteFile("a.txt", "one");
+        _repo.CommitAll("initial");
+        _repo.WriteFile("café.txt", "fresh");
+        var tool = new GitStatusTool(new GitCommandRunner(_repo.Root));
+
+        var result = await tool.InvokeAsync(null);
+
+        var entries = ParseJson(result).GetProperty("entries").EnumerateArray()
+            .Select(e => (Status: e.GetProperty("status").GetString(), Path: e.GetProperty("path").GetString()))
+            .ToList();
+        Assert.False(result.IsError);
+        Assert.Contains(("??", "café.txt"), entries);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_UntrackedNameWithDoubleQuote_ReturnsUnescapedPath()
+    {
+        _repo.WriteFile("a.txt", "one");
+        _repo.CommitAll("initial");
+        _repo.WriteFile("say \"hi\".txt", "fresh");
+        var tool = new GitStatusTool(new GitCommandRunner(_repo.Root));
+
+        var result = await tool.InvokeAsync(null);
+
+        var entries = ParseJson(result).GetProperty("entries").EnumerateArray()
+            .Select(e => (Status: e.GetProperty("status").GetString(), Path: e.GetProperty("path").GetString()))
+            .ToList();
+        Assert.False(result.IsError);
+        Assert.Contains(("??", "say \"hi\".txt"), entries);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_StagedRename_ReportsNewPathAndOrigPath()
+    {
+        _repo.WriteFile("a.txt", "one");
+        _repo.CommitAll("initial");
+        _repo.Run("mv", "a.txt", "b.txt");
+        var tool = new GitStatusTool(new GitCommandRunner(_repo.Root));
+
+        var result = await tool.InvokeAsync(null);
+
+        var entry = ParseJson(result).GetProperty("entries").EnumerateArray().Single();
+        Assert.False(result.IsError);
+        Assert.Equal("R ", entry.GetProperty("status").GetString());
+        Assert.Equal("b.txt", entry.GetProperty("path").GetString());
+        Assert.Equal("a.txt", entry.GetProperty("origPath").GetString());
+    }
+
+    [Fact]
     public async Task InvokeAsync_ReportsBranchMain()
     {
         var tool = new GitStatusTool(new GitCommandRunner(_fixture.Root));
