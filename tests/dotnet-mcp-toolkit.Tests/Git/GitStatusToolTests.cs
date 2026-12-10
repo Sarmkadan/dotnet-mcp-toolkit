@@ -90,6 +90,41 @@ public sealed class GitStatusToolTests : IDisposable
         Assert.Equal("main", root.GetProperty("branch").GetString());
     }
 
+    [Fact]
+    public async Task InvokeAsync_FsmonitorConfigured_DoesNotRunIt()
+    {
+        // The probe is a POSIX shell script. xunit 2.9 has no conditional skip, so the test returns early on Windows.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var scratch = Path.Combine(Path.GetTempPath(), "fsmonitor-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            var marker = Path.Combine(scratch, "marker");
+            var script = Path.Combine(scratch, "fsmonitor.sh");
+            File.WriteAllText(script, $"#!/bin/sh\ntouch '{marker}'\n");
+
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            _repo.WriteFile("a.txt", "one");
+            _repo.CommitAll("initial");
+            _repo.Run("config", "core.fsmonitor", script);
+            var tool = new GitStatusTool(new GitCommandRunner(_repo.Root));
+
+            var result = await tool.InvokeAsync(null);
+
+            Assert.False(result.IsError);
+            Assert.False(File.Exists(marker));
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
     private static JsonElement ParseJson(DotnetMcpToolkit.McpToolResult result)
     {
         using var document = JsonDocument.Parse(result.Content[0].Text!);

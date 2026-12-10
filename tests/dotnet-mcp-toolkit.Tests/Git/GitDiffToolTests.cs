@@ -44,6 +44,23 @@ public sealed class GitDiffToolTests : IDisposable
         Assert.Contains("+two", staged.Content[0].Text);
     }
 
+    [Fact]
+    public async Task InvokeAsync_TextconvDriverConfigured_ShowsRawContent()
+    {
+        _repo.WriteFile(".gitattributes", "data.txt diff=upper\n");
+        _repo.WriteFile("data.txt", "raw\n");
+        _repo.CommitAll("initial");
+        _repo.Run("config", "diff.upper.textconv", "tr a-z A-Z <");
+        _repo.WriteFile("data.txt", "raw\nmore\n");
+        var tool = new GitDiffTool(new GitCommandRunner(_repo.Root));
+
+        var result = await tool.InvokeAsync(null);
+
+        Assert.False(result.IsError);
+        Assert.Contains("+more", result.Content[0].Text);
+        Assert.DoesNotContain("MORE", result.Content[0].Text);
+    }
+
     [Theory]
     [InlineData("--output=evil")]
     [InlineData("HEAD;rm")]

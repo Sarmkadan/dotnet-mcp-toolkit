@@ -73,7 +73,8 @@ public sealed class GitBlameTool : GitToolBase
             return false;
         }
 
-        var args = new List<string> { "blame", "--porcelain" };
+        // Stops a diff.<driver>.textconv setting in .gitattributes from running an arbitrary program.
+        var args = new List<string> { "blame", "--porcelain", "--no-textconv" };
 
         if (startLine is not null || endLine is not null)
         {

@@ -14,6 +14,8 @@ public sealed class GitCommandRunner
     private const int _bufferSize = 81920;
     private const string _truncationMarker = "\n[truncated]";
 
+    private static readonly string _nullDevice = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+
     private readonly string _repositoryPath;
     private readonly string _gitExecutable;
 
@@ -46,6 +48,11 @@ public sealed class GitCommandRunner
     /// <param name="arguments">The arguments passed to git, for example <c>["status", "--porcelain"]</c>.</param>
     /// <param name="ct">A token that kills the git process tree when cancelled.</param>
     /// <returns>The exit code and the captured output. A non-zero exit code is not an exception.</returns>
+    /// <remarks>
+    /// Before the caller's arguments, git gets trusted overrides that the repository cannot change: no fsmonitor
+    /// hook, no hooks path, no protocol transports, and no system configuration or system attributes file.
+    /// Filter drivers named in <c>.gitattributes</c> are not overridden and still run.
+    /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="arguments"/> or one of its entries is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="arguments"/> contains an entry that starts with <c>--upload-pack</c> or <c>--exec</c>,
@@ -66,6 +73,14 @@ public sealed class GitCommandRunner
             CreateNoWindow = true,
         };
 
+        // Added after ValidateArguments, so callers still cannot pass "-c core.*" themselves.
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add("core.fsmonitor=false");
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add($"core.hooksPath={_nullDevice}");
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add("protocol.allow=never");
+
         foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(argument);
@@ -74,6 +89,8 @@ public sealed class GitCommandRunner
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
         startInfo.Environment["LC_ALL"] = "C";
         startInfo.Environment["GIT_PAGER"] = "cat";
+        startInfo.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        startInfo.Environment["GIT_ATTR_NOSYSTEM"] = "1";
 
         using var process = new Process { StartInfo = startInfo };
         process.Start();

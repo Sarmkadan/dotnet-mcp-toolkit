@@ -72,6 +72,8 @@ public sealed class GitDiffTool : GitToolBase
             "--no-color",
             // Stops a diff.external setting in the repository from running an arbitrary program.
             "--no-ext-diff",
+            // Stops a diff.<driver>.textconv setting in .gitattributes from running an arbitrary program.
+            "--no-textconv",
             $"-U{contextLines.ToString(CultureInfo.InvariantCulture)}",
         };
 
