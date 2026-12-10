@@ -160,6 +160,18 @@ public sealed class OptionsValidationTests : IDisposable
     [Theory]
     [InlineData(0)]
     [InlineData(601)]
+    public void GitOptions_CommandTimeoutOutsideOneToSixHundred_ThrowsArgumentOutOfRangeNamingProperty(int timeoutSeconds)
+    {
+        var options = new GitOptions { RepositoryPath = _root, CommandTimeoutSeconds = timeoutSeconds };
+
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(options.Validate);
+
+        Assert.Equal("CommandTimeoutSeconds", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(601)]
     public void DockerOptions_DefaultTimeoutOutsideOneToSixHundred_ThrowsArgumentOutOfRangeNamingProperty(int timeoutSeconds)
     {
         var options = new DockerOptions { DefaultTimeoutSeconds = timeoutSeconds };

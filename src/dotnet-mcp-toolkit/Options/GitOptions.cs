@@ -21,14 +21,21 @@ public sealed class GitOptions
     public int MaxLogCount { get; set; } = 500;
 
     /// <summary>
+    /// Gets or sets the time limit in seconds for one git command, from 1 to 600. When it expires the git process tree
+    /// is killed and the tool reports exit code 124. Defaults to 30.
+    /// </summary>
+    public int CommandTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>
     /// Checks the options.
     /// </summary>
     /// <exception cref="ArgumentException"><see cref="RepositoryPath"/> or <see cref="GitExecutable"/> is null, empty or whitespace.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><see cref="MaxLogCount"/> is outside 1-500.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="MaxLogCount"/> is outside 1-500, or <see cref="CommandTimeoutSeconds"/> is outside 1-600.</exception>
     public void Validate()
     {
         OptionsValidation.RequireText(RepositoryPath, nameof(RepositoryPath));
         OptionsValidation.RequireText(GitExecutable, nameof(GitExecutable));
         OptionsValidation.RequireInRange(MaxLogCount, 1, 500, nameof(MaxLogCount));
+        OptionsValidation.RequireInRange(CommandTimeoutSeconds, 1, 600, nameof(CommandTimeoutSeconds));
     }
 }

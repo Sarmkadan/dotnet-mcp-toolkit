@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 
 namespace DotnetMcpToolkit.Git;
@@ -13,23 +14,31 @@ public sealed class GitCommandRunner
     private const int _maxCapturedBytes = 4 * 1024 * 1024;
     private const int _bufferSize = 81920;
     private const string _truncationMarker = "\n[truncated]";
+    private const int _exitCodeTimeout = 124;
 
     private static readonly string _nullDevice = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+    private static readonly TimeSpan _defaultCommandTimeout = TimeSpan.FromSeconds(30);
 
     private readonly string _repositoryPath;
     private readonly string _gitExecutable;
+    private readonly TimeSpan _commandTimeout;
 
     /// <summary>
     /// Creates a runner that executes git with the repository as its working directory.
     /// </summary>
     /// <param name="repositoryPath">The repository directory. Must exist.</param>
     /// <param name="gitExecutable">The git executable to launch. Defaults to <c>git</c> on <c>PATH</c>.</param>
+    /// <param name="commandTimeout">Run time limit for each command. Defaults to 30 seconds.</param>
     /// <exception cref="ArgumentException"><paramref name="repositoryPath"/> or <paramref name="gitExecutable"/> is empty or whitespace.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="commandTimeout"/> is zero or negative.</exception>
     /// <exception cref="DirectoryNotFoundException"><paramref name="repositoryPath"/> is not an existing directory.</exception>
-    public GitCommandRunner(string repositoryPath, string gitExecutable = "git")
+    public GitCommandRunner(string repositoryPath, string gitExecutable = "git", TimeSpan? commandTimeout = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(gitExecutable);
+
+        var timeout = commandTimeout ?? _defaultCommandTimeout;
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
 
         var full = Path.GetFullPath(repositoryPath);
 
@@ -40,14 +49,18 @@ public sealed class GitCommandRunner
 
         _repositoryPath = full;
         _gitExecutable = gitExecutable;
+        _commandTimeout = timeout;
     }
 
     /// <summary>
     /// Runs git with <paramref name="arguments"/> and waits for it to exit.
     /// </summary>
     /// <param name="arguments">The arguments passed to git, for example <c>["status", "--porcelain"]</c>.</param>
-    /// <param name="ct">A token that kills the git process tree when cancelled.</param>
-    /// <returns>The exit code and the captured output. A non-zero exit code is not an exception.</returns>
+    /// <param name="ct">A token that kills the git process tree when cancelled. Cancellation is rethrown to the caller.</param>
+    /// <returns>
+    /// The exit code and the captured output. A non-zero exit code is not an exception. When the command runs longer than
+    /// the runner's command timeout, the process tree is killed and the result has exit code <c>124</c> with a note in standard error.
+    /// </returns>
     /// <remarks>
     /// Before the caller's arguments, git gets trusted overrides that the repository cannot change: no fsmonitor
     /// hook, no hooks path, no protocol transports, and no system configuration or system attributes file.
@@ -99,14 +112,32 @@ public sealed class GitCommandRunner
         var stdoutTask = ReadCappedAsync(process.StandardOutput.BaseStream, ct);
         var stderrTask = ReadCappedAsync(process.StandardError.BaseStream, ct);
 
+        using var timeoutCts = new CancellationTokenSource(_commandTimeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
         try
         {
-            await process.WaitForExitAsync(ct);
+            await process.WaitForExitAsync(linkedCts.Token);
         }
         catch (OperationCanceledException)
         {
             KillProcessTree(process);
-            throw;
+
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            // The timeout fired, so the caller's token is still live and the readers finish when the kill closes both pipes.
+            var partialOutput = await stdoutTask;
+            var partialError = await stderrTask;
+
+            var timeoutNote = $"git timed out after {_commandTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} seconds";
+
+            return new GitCommandResult(
+                _exitCodeTimeout,
+                partialOutput,
+                string.IsNullOrEmpty(partialError) ? timeoutNote : $"{partialError}\n{timeoutNote}");
         }
 
         var standardOutput = await stdoutTask;

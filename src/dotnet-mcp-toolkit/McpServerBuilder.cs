@@ -155,20 +155,23 @@ public sealed class McpServerBuilder
     }
 
     /// <summary>
-    /// Adds the git tool pack configured by <paramref name="options"/>: repository, git executable and the <c>git_log</c> limit.
+    /// Adds the git tool pack configured by <paramref name="options"/>: repository, git executable, the <c>git_log</c> limit and the per-command timeout.
     /// </summary>
     /// <param name="options">Repository path, git executable and limits.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><see cref="GitOptions.RepositoryPath"/> or <see cref="GitOptions.GitExecutable"/> is empty or whitespace.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><see cref="GitOptions.MaxLogCount"/> is outside 1-500.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="GitOptions.MaxLogCount"/> is outside 1-500, or <see cref="GitOptions.CommandTimeoutSeconds"/> is outside 1-600.</exception>
     /// <exception cref="DirectoryNotFoundException"><see cref="GitOptions.RepositoryPath"/> does not exist.</exception>
     public McpServerBuilder AddGit(GitOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
 
-        var runner = new GitCommandRunner(options.RepositoryPath, options.GitExecutable);
+        var runner = new GitCommandRunner(
+            options.RepositoryPath,
+            options.GitExecutable,
+            TimeSpan.FromSeconds(options.CommandTimeoutSeconds));
 
         AddTool(new GitStatusTool(runner));
         AddTool(new GitLogTool(runner, options.MaxLogCount));

@@ -269,6 +269,8 @@ var server = McpServerBuilder.FromOptions(options).Build();
 
 `FromOptions` calls `McpServerOptions.Validate()` first, so a missing `Root`, a `Root` that is not a directory, or a limit outside its range fails at startup with an `ArgumentException` or `ArgumentOutOfRangeException` that names the property. Each pack's `Add*` overload takes the same options class, for example `AddFileSystem(FileSystemOptions)`.
 
+`Mcp:Git:CommandTimeoutSeconds` (default `30`, range 1-600) limits each git command. When a command runs longer, its process tree is killed and the tool returns exit code `124` with `git timed out after N seconds` in its error output. `AddGit(string)` uses the default.
+
 ## Hosting with DI
 
 `DotnetMcpToolkit.DependencyInjection` registers the server in a Generic Host or Worker Service. `AddMcpServer` binds the `Mcp` section and validates it, and `AddStdioTransport` adds the stdio transport. `McpServerRunner` runs the server, and a `BackgroundService` can call it in one line.

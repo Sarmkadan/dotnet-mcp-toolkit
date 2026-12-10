@@ -139,6 +139,44 @@ public sealed class GitCommandRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task RunAsync_ProcessExceedsCommandTimeout_KillsItAndReturnsExitCode124()
+    {
+        if (!FakeGitExecutable.IsSupported)
+        {
+            return;
+        }
+
+        using var fake = new FakeGitExecutable("sleep 30");
+        var runner = new GitCommandRunner(_repo, fake.Path, TimeSpan.FromMilliseconds(200));
+
+        var result = await runner.RunAsync(["status"], CancellationToken.None);
+
+        Assert.Equal(124, result.ExitCode);
+        Assert.Contains("git timed out after 0.2 seconds", result.StandardError);
+    }
+
+    [Fact]
+    public async Task RunAsync_ExternalCancellationWhileRunning_ThrowsOperationCanceledException()
+    {
+        if (!FakeGitExecutable.IsSupported)
+        {
+            return;
+        }
+
+        using var fake = new FakeGitExecutable("sleep 30");
+        var runner = new GitCommandRunner(_repo, fake.Path, TimeSpan.FromMinutes(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync(["status"], cts.Token));
+    }
+
+    [Fact]
+    public void Constructor_NonPositiveCommandTimeout_ThrowsArgumentOutOfRangeException()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new GitCommandRunner(_repo, "git", TimeSpan.Zero));
+    }
+
+    [Fact]
     public void Constructor_NonExistentPath_ThrowsDirectoryNotFoundException()
     {
         Assert.Throws<DirectoryNotFoundException>(() => new GitCommandRunner(Path.Combine(_base, "nonexistent")));
