@@ -80,6 +80,52 @@ public class StdioTransportTests
     }
 
     [Fact]
+    public async Task ReadMessageAsync_OversizedLineFollowedByValidMessage_ThenReturnsValidMessage()
+    {
+        // Arrange
+        const string valid = "{\"a\":1}";
+        var oversized = new string('x', 33);
+        await using var transport = new StdioTransport(InputOf(oversized + "\n" + valid + "\n"), new MemoryStream(), 32);
+
+        // Act
+        var act = () => transport.ReadMessageAsync().AsTask();
+        await Assert.ThrowsAsync<MessageTooLargeException>(act);
+        var result = await transport.ReadMessageAsync();
+
+        // Assert
+        Assert.Equal(valid, result);
+    }
+
+    [Fact]
+    public async Task ReadMessageAsync_LineExactlyAtLimit_ReturnsMessage()
+    {
+        // Arrange
+        var atLimit = new string('x', 32);
+        await using var transport = new StdioTransport(InputOf(atLimit + "\n"), new MemoryStream(), 32);
+
+        // Act
+        var result = await transport.ReadMessageAsync();
+
+        // Assert
+        Assert.Equal(atLimit, result);
+    }
+
+    [Fact]
+    public async Task ReadMessageAsync_MultiByteCharacterStraddlesReadBuffer_PreservesCharacter()
+    {
+        // Arrange
+        // The transport reads in 64 KiB chunks; this line puts the 3-byte '✓' across the first chunk boundary.
+        var message = new string('a', 64 * 1024 - 1) + "✓";
+        await using var transport = new StdioTransport(InputOf(message + "\n"), new MemoryStream(), 1024 * 1024);
+
+        // Act
+        var result = await transport.ReadMessageAsync();
+
+        // Assert
+        Assert.Equal(message, result);
+    }
+
+    [Fact]
     public async Task WriteMessageAsync_SingleMessage_WritesLineTerminatedByLf()
     {
         // Arrange

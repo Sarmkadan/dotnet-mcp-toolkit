@@ -53,7 +53,19 @@ internal sealed class McpServer : IMcpServer
         {
             while (true)
             {
-                var json = await transport.ReadMessageAsync(cancellationToken).ConfigureAwait(false);
+                string? json;
+
+                try
+                {
+                    json = await transport.ReadMessageAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (MessageTooLargeException ex)
+                {
+                    // The transport has already skipped the oversized input; report it and keep serving.
+                    var failure = JsonRpcMessages.Failure(null, JsonRpcErrorCodes.InvalidRequest, ex.Message);
+                    await transport.WriteMessageAsync(JsonRpcMessages.Serialize(failure), cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
 
                 if (json is null)
                 {
