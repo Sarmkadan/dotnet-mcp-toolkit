@@ -32,6 +32,9 @@ public sealed class FsReadFileTool : IMcpTool
 
     private const int _maxLimit = 5000;
     private const int _binaryDetectionBytes = 8 * 1024;
+    private const int _maxLineChars = 2000;
+    private const int _maxTotalChars = 1024 * 1024;
+    private const string _lineTruncatedMarker = " [line truncated]";
 
     private readonly PathSandbox _sandbox;
     private readonly long _maxFileSizeBytes;
@@ -123,6 +126,8 @@ public sealed class FsReadFileTool : IMcpTool
 
             var lines = new List<string>();
             var lineNumber = 0;
+            var totalChars = 0;
+            var totalTruncated = false;
 
             await foreach (var line in File.ReadLinesAsync(resolved, Encoding.UTF8, cancellationToken).ConfigureAwait(false))
             {
@@ -138,10 +143,26 @@ public sealed class FsReadFileTool : IMcpTool
                     break;
                 }
 
-                lines.Add(line);
+                var text = line.Length > _maxLineChars ? line[.._maxLineChars] + _lineTruncatedMarker : line;
+
+                if (totalChars + text.Length + 1 > _maxTotalChars)
+                {
+                    totalTruncated = true;
+                    break;
+                }
+
+                lines.Add(text);
+                totalChars += text.Length + 1;
             }
 
-            return McpToolResult.Text(string.Join('\n', lines));
+            var content = string.Join('\n', lines);
+
+            if (totalTruncated)
+            {
+                content += $"\n[output truncated at 1 MB; continue with offset {startLine + lines.Count}]";
+            }
+
+            return McpToolResult.Text(content);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {

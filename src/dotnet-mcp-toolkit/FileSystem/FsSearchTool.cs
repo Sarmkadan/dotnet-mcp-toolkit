@@ -42,6 +42,7 @@ public sealed class FsSearchTool : IMcpTool
     private const int _binaryDetectionBytes = 8 * 1024;
     private const int _defaultMaxResults = 200;
     private const int _maxPatternLength = 1000;
+    private const int _maxLineChars = 2000;
     private static readonly TimeSpan _regexTimeout = TimeSpan.FromSeconds(1);
 
     private readonly PathSandbox _sandbox;
@@ -185,7 +186,8 @@ public sealed class FsSearchTool : IMcpTool
                 {
                     lineNumber++;
 
-                    if (!regex.IsMatch(line))
+                    var match = regex.Match(line);
+                    if (!match.Success)
                     {
                         continue;
                     }
@@ -196,7 +198,16 @@ public sealed class FsSearchTool : IMcpTool
                         break;
                     }
 
-                    matches.Add(new { path = relativePath, line = lineNumber, text = line });
+                    if (line.Length > _maxLineChars)
+                    {
+                        // Keep a window of the line centred on the first match so the match stays visible.
+                        var start = Math.Clamp(match.Index - (_maxLineChars / 2), 0, line.Length - _maxLineChars);
+                        matches.Add(new { path = relativePath, line = lineNumber, text = line.Substring(start, _maxLineChars), truncated = true });
+                    }
+                    else
+                    {
+                        matches.Add(new { path = relativePath, line = lineNumber, text = line });
+                    }
                 }
 
                 if (truncated)

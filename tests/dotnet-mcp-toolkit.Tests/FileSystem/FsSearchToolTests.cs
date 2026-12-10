@@ -5,10 +5,12 @@ namespace DotnetMcpToolkit.Tests.FileSystem;
 
 public sealed class FsSearchToolTests : IClassFixture<TempTreeFixture>
 {
+    private readonly TempTreeFixture _tree;
     private readonly FsSearchTool _tool;
 
     public FsSearchToolTests(TempTreeFixture tree)
     {
+        _tree = tree;
         _tool = new FsSearchTool(new PathSandbox(tree.Root));
     }
 
@@ -87,6 +89,46 @@ public sealed class FsSearchToolTests : IClassFixture<TempTreeFixture>
         Assert.False(result.IsError);
         using var doc = JsonDocument.Parse(result.Content[0].Text!);
         Assert.Empty(doc.RootElement.GetProperty("matches").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task InvokeAsync_SingleLongLineMatch_ReturnsWindowAroundMatchAndFlagsTruncated()
+    {
+        var root = Path.Combine(_tree.Root, "long-lines");
+        Directory.CreateDirectory(root);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "minified.js"), new string('x', 50_000) + "needle" + new string('y', 50_000) + "\n");
+
+            var result = await _tool.InvokeAsync(Args("""{ "pattern": "needle", "path": "long-lines" }"""));
+
+            Assert.False(result.IsError);
+            using var doc = JsonDocument.Parse(result.Content[0].Text!);
+            var match = Assert.Single(doc.RootElement.GetProperty("matches").EnumerateArray());
+            Assert.Equal("long-lines/minified.js", match.GetProperty("path").GetString());
+            Assert.Equal(1, match.GetProperty("line").GetInt32());
+            Assert.True(match.GetProperty("truncated").GetBoolean());
+
+            var text = match.GetProperty("text").GetString()!;
+            Assert.Equal(2000, text.Length);
+            Assert.Contains("needle", text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShortLineMatch_DoesNotSetTruncated()
+    {
+        var result = await _tool.InvokeAsync(Args("""{ "pattern": "WriteLine" }"""));
+
+        Assert.False(result.IsError);
+        using var doc = JsonDocument.Parse(result.Content[0].Text!);
+        var match = Assert.Single(doc.RootElement.GetProperty("matches").EnumerateArray());
+        Assert.False(match.TryGetProperty("truncated", out _));
     }
 
     private static JsonElement Args(string json) => JsonDocument.Parse(json).RootElement.Clone();
