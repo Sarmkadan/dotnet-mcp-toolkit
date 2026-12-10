@@ -15,6 +15,17 @@ public static class SqlStatementGuard
         "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "EXEC", "EXECUTE", "CALL", "COPY",
     };
 
+    // Read-only PRAGMA names (case-insensitive). These are the only PRAGMA statements
+    // allowed in read-only mode. Any other PRAGMA is classified as Write.
+    // Schema-qualified forms like "main.table_info" are handled by extracting the last segment.
+    private static readonly HashSet<string> _readOnlyPragmas = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo",
+        "foreign_key_list", "database_list", "compile_options", "user_version",
+        "schema_version", "page_count", "page_size", "encoding", "journal_mode",
+        "foreign_keys", "collation_list", "function_list", "pragma_list", "freelist_count"
+    };
+
     /// <summary>
     /// Determines the kind of a SQL statement from its first keyword, after skipping whitespace and comments.
     /// A <c>WITH</c> statement is classified by the keyword of its main statement, after the common table expressions.
@@ -100,7 +111,7 @@ public static class SqlStatementGuard
         KeywordAt(tokens, index) switch
         {
             "SELECT" or "EXPLAIN" or "SHOW" or "DESCRIBE" or "VALUES" => SqlStatementKind.Read,
-            "PRAGMA" => HasPragmaAssignment(tokens, index + 1) ? SqlStatementKind.Write : SqlStatementKind.Read,
+            "PRAGMA" => ClassifyPragma(tokens, index + 1),
             "WITH" => ClassifyWith(tokens, index),
             "INSERT" or "UPDATE" or "DELETE" or "MERGE" or "REPLACE" or "UPSERT" or "TRUNCATE" or "COPY" or "CALL" or "EXEC" or "EXECUTE"
                 => SqlStatementKind.Write,
@@ -155,6 +166,66 @@ public static class SqlStatementGuard
 
     private static bool HasPragmaAssignment(List<SqlToken> tokens, int start) =>
         tokens.Skip(start).Any(token => token is { Kind: TokenKind.Symbol, Text: "=" or "(" });
+
+    private static SqlStatementKind ClassifyPragma(List<SqlToken> tokens, int start)
+    {
+        // Extract the pragma name first, handling schema-qualified forms like "main.table_info"
+        var pragmaName = ExtractPragmaName(tokens, start);
+
+        if (string.IsNullOrEmpty(pragmaName))
+        {
+            // Unknown pragma form - treat as write for safety
+            return SqlStatementKind.Write;
+        }
+
+        // Check if it's in the allowlist of read-only pragmas
+        var isReadOnlyPragma = _readOnlyPragmas.Contains(pragmaName);
+
+        // If there's an assignment (=), it's always a write
+        if (tokens.Skip(start).Any(token => token is { Kind: TokenKind.Symbol, Text: "=" }))
+        {
+            return SqlStatementKind.Write;
+        }
+
+        // If there's a parenthesis, it's a write UNLESS it's a read-only pragma
+        // (read-only pragmas can take parenthesized arguments like table_info(x))
+        if (tokens.Skip(start).Any(token => token is { Kind: TokenKind.Symbol, Text: "(" }))
+        {
+            return isReadOnlyPragma ? SqlStatementKind.Read : SqlStatementKind.Write;
+        }
+
+        // No assignment or parenthesis - check if it's a read-only pragma
+        return isReadOnlyPragma ? SqlStatementKind.Read : SqlStatementKind.Write;
+    }
+
+    private static string? ExtractPragmaName(List<SqlToken> tokens, int start)
+    {
+        // Skip any schema qualifier (e.g., "main." in "PRAGMA main.table_info")
+        var i = start;
+        var nameParts = new List<string>();
+
+        while (i < tokens.Count)
+        {
+            var token = tokens[i];
+            if (token.Kind == TokenKind.Word)
+            {
+                nameParts.Add(token.Text);
+                i++;
+            }
+            else if (IsSymbolAt(tokens, i, '.'))
+            {
+                // Schema qualifier - continue to next token
+                i++;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        // The pragma name is the last word before any parenthesis or assignment
+        return nameParts.Count > 0 ? nameParts[^1].ToLowerInvariant() : null;
+    }
 
     private static bool HasMultipleStatements(List<SqlToken> tokens)
     {

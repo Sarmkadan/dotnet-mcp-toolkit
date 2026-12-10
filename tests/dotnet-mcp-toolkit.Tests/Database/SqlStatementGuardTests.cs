@@ -16,7 +16,8 @@ public sealed class SqlStatementGuardTests
     [InlineData("PRAGMA table_list", SqlStatementKind.Read)]
     [InlineData("PRAGMA = 1", SqlStatementKind.Write)]
     [InlineData("PRAGMA journal_mode = WAL", SqlStatementKind.Write)]
-    [InlineData("PRAGMA foreign_keys(1)", SqlStatementKind.Write)]
+    [InlineData("PRAGMA foreign_keys(1)", SqlStatementKind.Read)]
+    [InlineData("PRAGMA table_info(t)", SqlStatementKind.Read)]
     [InlineData("INSERT INTO t VALUES (1)", SqlStatementKind.Write)]
     [InlineData("update t set a = 1", SqlStatementKind.Write)]
     [InlineData("DELETE FROM t", SqlStatementKind.Write)]
@@ -35,6 +36,62 @@ public sealed class SqlStatementGuardTests
     [InlineData("(SELECT 1)", SqlStatementKind.Unknown)]
     [InlineData("BEGIN", SqlStatementKind.Unknown)]
     public void Classify_LeadingKeyword_ReturnsExpectedKind(string sql, SqlStatementKind expected)
+    {
+        var kind = SqlStatementGuard.Classify(sql);
+
+        Assert.Equal(expected, kind);
+    }
+
+    [Theory]
+    [InlineData("PRAGMA table_info", SqlStatementKind.Read)]
+    [InlineData("PRAGMA table_xinfo", SqlStatementKind.Read)]
+    [InlineData("PRAGMA index_list", SqlStatementKind.Read)]
+    [InlineData("PRAGMA index_info", SqlStatementKind.Read)]
+    [InlineData("PRAGMA index_xinfo", SqlStatementKind.Read)]
+    [InlineData("PRAGMA foreign_key_list", SqlStatementKind.Read)]
+    [InlineData("PRAGMA database_list", SqlStatementKind.Read)]
+    [InlineData("PRAGMA compile_options", SqlStatementKind.Read)]
+    [InlineData("PRAGMA user_version", SqlStatementKind.Read)]
+    [InlineData("PRAGMA schema_version", SqlStatementKind.Read)]
+    [InlineData("PRAGMA page_count", SqlStatementKind.Read)]
+    [InlineData("PRAGMA page_size", SqlStatementKind.Read)]
+    [InlineData("PRAGMA encoding", SqlStatementKind.Read)]
+    [InlineData("PRAGMA journal_mode", SqlStatementKind.Read)]
+    [InlineData("PRAGMA foreign_keys", SqlStatementKind.Read)]
+    [InlineData("PRAGMA collation_list", SqlStatementKind.Read)]
+    [InlineData("PRAGMA function_list", SqlStatementKind.Read)]
+    [InlineData("PRAGMA pragma_list", SqlStatementKind.Read)]
+    [InlineData("PRAGMA freelist_count", SqlStatementKind.Read)]
+    [InlineData("PRAGMA main.table_info", SqlStatementKind.Read)]
+    [InlineData("PRAGMA temp.table_xinfo", SqlStatementKind.Read)]
+    [InlineData("PRAGMA main.index_list", SqlStatementKind.Read)]
+    public void Classify_AllowedPragmas_ReturnsRead(string sql, SqlStatementKind expected)
+    {
+        var kind = SqlStatementGuard.Classify(sql);
+
+        Assert.Equal(expected, kind);
+    }
+
+    [Theory]
+    [InlineData("PRAGMA main.table_info(x)", SqlStatementKind.Read)]
+    [InlineData("PRAGMA temp.table_xinfo(y)", SqlStatementKind.Read)]
+    [InlineData("PRAGMA main.index_list(z)", SqlStatementKind.Read)]
+    public void Classify_AllowedPragmaWithParenthesizedArg_ReturnsRead(string sql, SqlStatementKind expected)
+    {
+        var kind = SqlStatementGuard.Classify(sql);
+
+        Assert.Equal(expected, kind);
+    }
+
+    [Theory]
+    [InlineData("PRAGMA optimize", SqlStatementKind.Write)]
+    [InlineData("PRAGMA wal_checkpoint", SqlStatementKind.Write)]
+    [InlineData("PRAGMA incremental_vacuum", SqlStatementKind.Write)]
+    [InlineData("PRAGMA shrink_memory", SqlStatementKind.Write)]
+    [InlineData("PRAGMA integrity_check", SqlStatementKind.Write)]
+    [InlineData("PRAGMA main.optimize", SqlStatementKind.Write)]
+    [InlineData("PRAGMA temp.wal_checkpoint", SqlStatementKind.Write)]
+    public void Classify_DisallowedPragmas_ReturnsWrite(string sql, SqlStatementKind expected)
     {
         var kind = SqlStatementGuard.Classify(sql);
 
@@ -113,6 +170,11 @@ public sealed class SqlStatementGuardTests
     [InlineData("SELECT 1;")]
     [InlineData("EXPLAIN QUERY PLAN SELECT * FROM t")]
     [InlineData("PRAGMA table_list")]
+    [InlineData("PRAGMA table_info")]
+    [InlineData("PRAGMA index_list")]
+    [InlineData("PRAGMA journal_mode")]
+    [InlineData("PRAGMA main.table_info")]
+    [InlineData("PRAGMA temp.table_xinfo")]
     public void IsReadOnly_ReadStatement_ReturnsTrue(string sql)
     {
         var result = SqlStatementGuard.IsReadOnly(sql);
@@ -136,6 +198,12 @@ public sealed class SqlStatementGuardTests
     [InlineData("EXPLAIN ANALYZE DELETE FROM t")]
     [InlineData("EXPLAIN (ANALYZE) UPDATE t SET a = 1")]
     [InlineData("PRAGMA journal_mode = DELETE")]
+    [InlineData("PRAGMA optimize")]
+    [InlineData("PRAGMA wal_checkpoint")]
+    [InlineData("PRAGMA incremental_vacuum")]
+    [InlineData("PRAGMA shrink_memory")]
+    [InlineData("PRAGMA integrity_check")]
+    [InlineData("PRAGMA main.optimize")]
     [InlineData("")]
     [InlineData("   ")]
     public void IsReadOnly_WriteOrAmbiguousStatement_ReturnsFalse(string sql)
@@ -215,7 +283,6 @@ public sealed class SqlStatementGuardTests
     [InlineData("TRUNCATE t")]
     [InlineData("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x")]
     [InlineData("PRAGMA journal_mode = WAL")]
-    [InlineData("PRAGMA table_info(t)")]
     [InlineData("EXEC sp_who")]
     public void Classify_WriteStatements_ReturnsWrite(string sql)
     {
