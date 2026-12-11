@@ -34,6 +34,34 @@ public class McpServerTests
         return JsonDocument.Parse(transport.Written[index]);
     }
 
+    private static JsonDocument ParseWrittenById(InMemoryTransport transport, int id)
+    {
+        foreach (var json in transport.Written)
+        {
+            var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("id", out var idElement) &&
+                idElement.ValueKind == JsonValueKind.Number &&
+                idElement.GetInt32() == id)
+            {
+                return document;
+            }
+
+            document.Dispose();
+        }
+
+        throw new InvalidOperationException($"No response was written for id {id}.");
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        while (!condition())
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_Initialize_ReturnsServerInfoAndProtocolVersion()
     {
@@ -315,11 +343,11 @@ public class McpServerTests
 
         // Assert
         Assert.Equal(2, transport.Written.Count);
-        using var callResponse = ParseWritten(transport, 0);
+        using var callResponse = ParseWrittenById(transport, 12);
         var result = callResponse.RootElement.GetProperty("result");
         Assert.True(result.GetProperty("isError").GetBoolean());
         Assert.Equal("tool gave up", result.GetProperty("content")[0].GetProperty("text").GetString());
-        using var pingResponse = ParseWritten(transport, 1);
+        using var pingResponse = ParseWrittenById(transport, 13);
         Assert.Equal(13, pingResponse.RootElement.GetProperty("id").GetInt32());
     }
 
@@ -432,6 +460,69 @@ public class McpServerTests
         Assert.Equal(15, response.RootElement.GetProperty("id").GetInt32());
     }
 
+    [Fact]
+    public async Task RunAsync_PingWhileToolCallInFlight_AnswersPingBeforeCallCompletes()
+    {
+        // Arrange
+        var tool = new BlockingTool("slow");
+        var server = CreateServer(tool);
+        var transport = new InMemoryTransport(new Queue<string>(
+        [
+            """{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"slow"}}""",
+            """{"jsonrpc":"2.0","id":21,"method":"ping"}""",
+        ]));
+
+        // Act
+        var run = server.RunAsync(transport);
+        try
+        {
+            await WaitUntilAsync(() => transport.Written.Count > 0);
+
+            // Assert
+            Assert.Single(transport.Written);
+            using var pong = ParseWrittenById(transport, 21);
+            Assert.Equal(JsonValueKind.Object, pong.RootElement.GetProperty("result").ValueKind);
+            Assert.False(tool.Completed);
+        }
+        finally
+        {
+            tool.Release();
+            await run;
+        }
+
+        using var callResponse = ParseWrittenById(transport, 20);
+        Assert.Equal("released", callResponse.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task RunAsync_CancelledNotification_CancelsToolTokenAndSendsNoResponse()
+    {
+        // Arrange
+        var tool = new BlockingTool("slow");
+        var server = CreateServer(tool);
+        var inner = new InMemoryTransport(new Queue<string>(
+        [
+            """{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"slow"}}""",
+            """{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":30,"reason":"user aborted"}}""",
+            """{"jsonrpc":"2.0","id":31,"method":"ping"}""",
+        ]));
+        var transport = new GatedTransport(inner, tool.Started);
+
+        // Act
+        var run = server.RunAsync(transport);
+        var finished = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5)));
+        tool.Release(); // Fallback only: if cancellation worked, the tool has already exited.
+
+        // Assert
+        Assert.Same(run, finished);
+        await run;
+        Assert.True(tool.ReceivedToken.IsCancellationRequested);
+        Assert.False(tool.Completed);
+        Assert.Single(inner.Written);
+        using var pong = ParseWrittenById(inner, 31);
+        Assert.Equal(31, pong.RootElement.GetProperty("id").GetInt32());
+    }
+
     /// <summary>
     /// Transport whose read never completes until the token passed to it is cancelled.
     /// </summary>
@@ -463,5 +554,82 @@ public class McpServerTests
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Tool that stays in flight until <see cref="Release"/> is called or its token is cancelled.
+    /// </summary>
+    private sealed class BlockingTool : IMcpTool
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public BlockingTool(string name)
+        {
+            Name = name;
+
+            using var document = JsonDocument.Parse("""{"type":"object"}""");
+            InputSchema = document.RootElement.Clone();
+        }
+
+        /// <summary>
+        /// Completes once <see cref="InvokeAsync"/> has been entered.
+        /// </summary>
+        public Task Started => _started.Task;
+
+        /// <summary>
+        /// Token the most recent invocation was given.
+        /// </summary>
+        public CancellationToken ReceivedToken { get; private set; }
+
+        /// <summary>
+        /// Whether an invocation ran to completion without being cancelled.
+        /// </summary>
+        public bool Completed { get; private set; }
+
+        public string Name { get; }
+
+        public string Description => "Blocks until released or cancelled";
+
+        public JsonElement InputSchema { get; }
+
+        public async Task<McpToolResult> InvokeAsync(JsonElement? arguments, CancellationToken cancellationToken = default)
+        {
+            ReceivedToken = cancellationToken;
+            _started.TrySetResult();
+
+            await _gate.Task.WaitAsync(cancellationToken);
+            Completed = true;
+            return McpToolResult.Text("released");
+        }
+
+        /// <summary>
+        /// Lets a blocked invocation complete normally.
+        /// </summary>
+        public void Release() => _gate.TrySetResult();
+    }
+
+    /// <summary>
+    /// Delegates to an in-memory transport, but holds the second read until <paramref name="gate"/> completes
+    /// (or five seconds pass), so the second message arrives while the first request is running.
+    /// </summary>
+    private sealed class GatedTransport(InMemoryTransport inner, Task gate) : IMcpTransport
+    {
+        private int _reads;
+
+        public async ValueTask<string?> ReadMessageAsync(CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _reads) == 2)
+            {
+                await Task.WhenAny(gate, Task.Delay(TimeSpan.FromSeconds(5), cancellationToken));
+            }
+
+            return await inner.ReadMessageAsync(cancellationToken);
+        }
+
+        public ValueTask WriteMessageAsync(string json, CancellationToken cancellationToken = default) =>
+            inner.WriteMessageAsync(json, cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 }

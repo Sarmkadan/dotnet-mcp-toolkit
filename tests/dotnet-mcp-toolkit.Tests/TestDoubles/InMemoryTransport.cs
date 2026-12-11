@@ -35,7 +35,12 @@ internal sealed class InMemoryTransport : IMcpTransport
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        Written.Add(json);
+        // Responses may be written from concurrently running requests.
+        lock (Written)
+        {
+            Written.Add(json);
+        }
+
         return ValueTask.CompletedTask;
     }
 

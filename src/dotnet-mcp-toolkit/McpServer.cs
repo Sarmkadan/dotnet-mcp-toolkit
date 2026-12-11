@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using DotnetMcpToolkit.Protocol;
 
@@ -10,6 +11,8 @@ namespace DotnetMcpToolkit;
 internal sealed class McpServer : IMcpServer
 {
     private const string _protocolVersion = "2025-06-18";
+    private const string _cancelledMethod = "notifications/cancelled";
+    private const int _maxConcurrentRequests = 16;
 
     private int _running;
 
@@ -49,10 +52,15 @@ internal sealed class McpServer : IMcpServer
             throw new InvalidOperationException("Server is already running");
         }
 
+        var inFlight = new ConcurrentDictionary<string, InFlightRequest>();
+        using var concurrency = new SemaphoreSlim(_maxConcurrentRequests);
+
         try
         {
             while (true)
             {
+                PruneCompleted(inFlight);
+
                 string? json;
 
                 try
@@ -79,13 +87,38 @@ internal sealed class McpServer : IMcpServer
                     continue;
                 }
 
-                var response = await DispatchAsync(request!, cancellationToken).ConfigureAwait(false);
-
                 // Notifications (requests without an id) never receive a response.
-                if (response is not null && request!.Id is not null)
+                if (request!.Id is null)
                 {
-                    await transport.WriteMessageAsync(JsonRpcMessages.Serialize(response), cancellationToken).ConfigureAwait(false);
+                    if (request.Method == _cancelledMethod)
+                    {
+                        await CancelInFlightAsync(inFlight, request.Params).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await DispatchAsync(request, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    continue;
                 }
+
+                // Requests run as tasks so a slow tools/call does not block ping or cancellation notifications.
+                var key = request.Id.Value.GetRawText();
+                var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var call = new InFlightRequest(source);
+
+                if (!inFlight.TryAdd(key, call))
+                {
+                    source.Dispose();
+                    var duplicate = JsonRpcMessages.Failure(request.Id, JsonRpcErrorCodes.InvalidRequest, "Request id is already in use");
+                    await transport.WriteMessageAsync(JsonRpcMessages.Serialize(duplicate), cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                // The request token is passed explicitly: a cancelled request must still run to completion so it can unwind.
+                call.Task = Task.Run(
+                    () => HandleRequestAsync(request, transport, concurrency, cancellationToken, source.Token),
+                    CancellationToken.None);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -94,7 +127,80 @@ internal sealed class McpServer : IMcpServer
         }
         finally
         {
-            Interlocked.Exchange(ref _running, 0);
+            try
+            {
+                // After client EOF, in-flight requests finish and still respond. On server cancellation their
+                // linked tokens are already cancelled, so they unwind promptly.
+                await Task.WhenAll(inFlight.Values.Select(call => call.Task)).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var call in inFlight.Values)
+                {
+                    call.Source.Dispose();
+                }
+
+                inFlight.Clear();
+                Interlocked.Exchange(ref _running, 0);
+            }
+        }
+    }
+
+    private async Task HandleRequestAsync(
+        JsonRpcRequest request,
+        IMcpTransport transport,
+        SemaphoreSlim concurrency,
+        CancellationToken serverToken,
+        CancellationToken requestToken)
+    {
+        try
+        {
+            await concurrency.WaitAsync(requestToken).ConfigureAwait(false);
+
+            JsonRpcResponse? response;
+            try
+            {
+                response = await DispatchAsync(request, requestToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                concurrency.Release();
+            }
+
+            // A cancelled request gets no response, even if the tool returned a result anyway.
+            if (response is not null && !requestToken.IsCancellationRequested)
+            {
+                await transport.WriteMessageAsync(JsonRpcMessages.Serialize(response), serverToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (requestToken.IsCancellationRequested)
+        {
+            // Cancelled by notifications/cancelled or by server shutdown: no response is sent.
+        }
+    }
+
+    private static async Task CancelInFlightAsync(ConcurrentDictionary<string, InFlightRequest> inFlight, JsonElement? parameters)
+    {
+        if (parameters is not { ValueKind: JsonValueKind.Object } notification ||
+            !notification.TryGetProperty("requestId", out var requestId))
+        {
+            return;
+        }
+
+        if (inFlight.TryGetValue(requestId.GetRawText(), out var call))
+        {
+            await call.Source.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static void PruneCompleted(ConcurrentDictionary<string, InFlightRequest> inFlight)
+    {
+        foreach (var (key, call) in inFlight)
+        {
+            if (call.Task.IsCompleted && inFlight.TryRemove(key, out _))
+            {
+                call.Source.Dispose();
+            }
         }
     }
 
@@ -182,5 +288,21 @@ internal sealed class McpServer : IMcpServer
             content = result.Content.Select(block => new { type = block.Type, text = block.Text }),
             isError = result.IsError,
         }));
+    }
+
+    /// <summary>
+    /// A request that is running or waiting for a concurrency slot. Owned by the read loop.
+    /// </summary>
+    private sealed class InFlightRequest(CancellationTokenSource source)
+    {
+        /// <summary>
+        /// Source linked to the server token; cancelled by <c>notifications/cancelled</c>.
+        /// </summary>
+        public CancellationTokenSource Source { get; } = source;
+
+        /// <summary>
+        /// Task that dispatches the request and writes its response.
+        /// </summary>
+        public Task Task { get; set; } = Task.CompletedTask;
     }
 }
