@@ -163,4 +163,120 @@ public sealed class PathSandboxTests : IDisposable
 
         Assert.Equal("a/b.txt", relative);
     }
+
+    [Fact]
+    public void ToRelative_Root_ReturnsDot()
+    {
+        var sandbox = new PathSandbox(_fixture.Root);
+
+        var relative = sandbox.ToRelative(sandbox.Root);
+
+        Assert.Equal(".", relative);
+    }
+
+    [Fact]
+    public void TryResolve_EmbeddedNul_ReturnsFalse()
+    {
+        var sandbox = new PathSandbox(_fixture.Root);
+
+        var ok = sandbox.TryResolve("a\0b.txt", out var fullPath);
+
+        Assert.False(ok);
+        Assert.Null(fullPath);
+    }
+
+    [Fact]
+    public void Resolve_SymlinkChainInside_IsAllowed()
+    {
+        if (!_fixture.SymlinksSupported)
+        {
+            // Symlinks could not be created on this (non-Linux) platform, so there is nothing to check.
+            return;
+        }
+
+        File.CreateSymbolicLink(Path.Combine(_fixture.Root, "chain-1"), "chain-2");
+        File.CreateSymbolicLink(Path.Combine(_fixture.Root, "chain-2"), "chain-3");
+        File.CreateSymbolicLink(Path.Combine(_fixture.Root, "chain-3"), Path.Combine("a", "b.txt"));
+
+        var sandbox = new PathSandbox(_fixture.Root);
+
+        var resolved = sandbox.Resolve("chain-1");
+
+        Assert.Equal(Path.Combine(sandbox.Root, "chain-1"), resolved);
+    }
+
+    [Fact]
+    public void Resolve_SymlinkChainEscapingOnLastHop_ThrowsUnauthorizedAccessException()
+    {
+        if (!_fixture.SymlinksSupported)
+        {
+            // Symlinks could not be created on this (non-Linux) platform, so there is nothing to check.
+            return;
+        }
+
+        File.CreateSymbolicLink(Path.Combine(_fixture.Root, "hop-1"), "hop-2");
+        File.CreateSymbolicLink(Path.Combine(_fixture.Root, "hop-2"), "hop-3");
+        File.CreateSymbolicLink(Path.Combine(_fixture.Root, "hop-3"), Path.Combine("..", "outside", "secret.txt"));
+
+        var sandbox = new PathSandbox(_fixture.Root);
+
+        Assert.Throws<UnauthorizedAccessException>(() => sandbox.Resolve("hop-1"));
+    }
+
+    [Fact]
+    public void Resolve_EscapingDirectorySymlinkWithMissingTrailingSegments_ThrowsUnauthorizedAccessException()
+    {
+        if (!_fixture.SymlinksSupported)
+        {
+            // Symlinks could not be created on this (non-Linux) platform, so there is nothing to check.
+            return;
+        }
+
+        var sandbox = new PathSandbox(_fixture.Root);
+
+        // "link-out" is an existing directory link to Outside, and "new/file.txt" does not exist yet.
+        Assert.Throws<UnauthorizedAccessException>(() => sandbox.Resolve(Path.Combine("link-out", "new", "file.txt")));
+    }
+
+    [Fact]
+    public void Resolve_DanglingDirectorySymlinkEscapingWithMissingTrailingSegments_ThrowsUnauthorizedAccessException()
+    {
+        if (!_fixture.SymlinksSupported)
+        {
+            // Symlinks could not be created on this (non-Linux) platform, so there is nothing to check.
+            return;
+        }
+
+        // The link target does not exist, so the link itself looks like a missing segment to the sandbox.
+        Directory.CreateSymbolicLink(Path.Combine(_fixture.Root, "dangling-out"), Path.Combine("..", "outside", "missing"));
+
+        var sandbox = new PathSandbox(_fixture.Root);
+
+        Assert.Throws<UnauthorizedAccessException>(() => sandbox.Resolve(Path.Combine("dangling-out", "new", "file.txt")));
+    }
+
+    [Fact]
+    public void Resolve_SandboxRootIsSymbolicLink_UsesResolvedRootForRelativePaths()
+    {
+        if (!_fixture.SymlinksSupported)
+        {
+            // Symlinks could not be created on this (non-Linux) platform, so there is nothing to check.
+            return;
+        }
+
+        var realRoot = Path.Combine(_fixture.Base, "real-root");
+        Directory.CreateDirectory(Path.Combine(realRoot, "a"));
+        File.WriteAllText(Path.Combine(realRoot, "a", "b.txt"), "hello");
+
+        var linkRoot = Path.Combine(_fixture.Base, "link-root");
+        Directory.CreateSymbolicLink(linkRoot, realRoot);
+
+        var sandbox = new PathSandbox(linkRoot);
+
+        var resolved = sandbox.Resolve(Path.Combine("a", "b.txt"));
+
+        Assert.Equal(realRoot, sandbox.Root);
+        Assert.Equal(Path.Combine(realRoot, "a", "b.txt"), resolved);
+        Assert.Equal("a/b.txt", sandbox.ToRelative(resolved));
+    }
 }
