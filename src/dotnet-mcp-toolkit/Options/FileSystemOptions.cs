@@ -26,6 +26,11 @@ public sealed class FileSystemOptions
     public long MaxReadFileBytes { get; set; } = 10 * 1024 * 1024;
 
     /// <summary>
+    /// Gets or sets the largest <c>content</c> <c>fs_write_file</c> accepts, in UTF-8 bytes. Checked before anything is written. Must be at least 1. Defaults to 10 MB.
+    /// </summary>
+    public long MaxWriteFileBytes { get; set; } = 10 * 1024 * 1024;
+
+    /// <summary>
     /// Gets or sets the maximum number of matching lines <c>fs_search</c> returns. Must be at least 1. Defaults to 1000.
     /// </summary>
     public int MaxSearchResults { get; set; } = 1000;
@@ -46,6 +51,7 @@ public sealed class FileSystemOptions
 
         OptionsValidation.RequireAtLeast(MaxListEntries, 1, nameof(MaxListEntries));
         OptionsValidation.RequireAtLeast(MaxReadFileBytes, 1, nameof(MaxReadFileBytes));
+        OptionsValidation.RequireAtLeast(MaxWriteFileBytes, 1, nameof(MaxWriteFileBytes));
         OptionsValidation.RequireAtLeast(MaxSearchResults, 1, nameof(MaxSearchResults));
     }
 }

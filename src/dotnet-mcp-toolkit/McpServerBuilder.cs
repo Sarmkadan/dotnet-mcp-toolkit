@@ -314,7 +314,7 @@ public sealed class McpServerBuilder
 
         if (!options.ReadOnly)
         {
-            AddTool(new FsWriteFileTool(sandbox));
+            AddTool(new FsWriteFileTool(sandbox, options.MaxWriteFileBytes));
         }
 
         return this;

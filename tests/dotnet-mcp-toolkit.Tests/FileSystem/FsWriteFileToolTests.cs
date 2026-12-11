@@ -103,5 +103,104 @@ public sealed class FsWriteFileToolTests : IDisposable
         Assert.True(result.IsError);
     }
 
+    [Fact]
+    public async Task InvokeAsync_ContentOverLimit_ReturnsErrorAndCreatesNoFile()
+    {
+        var tool = new FsWriteFileTool(new PathSandbox(_root), maxContentBytes: 4);
+
+        var result = await tool.InvokeAsync(Args("""{ "path": "a.txt", "content": "12345" }"""));
+
+        Assert.True(result.IsError);
+        Assert.Empty(Directory.GetFileSystemEntries(_root));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ContentOverLimitOnOverwrite_KeepsExistingContent()
+    {
+        var file = Path.Combine(_root, "a.txt");
+        await File.WriteAllTextAsync(file, "original");
+        var tool = new FsWriteFileTool(new PathSandbox(_root), maxContentBytes: 4);
+
+        var result = await tool.InvokeAsync(Args("""{ "path": "a.txt", "content": "12345" }"""));
+
+        Assert.True(result.IsError);
+        Assert.Equal("original", await File.ReadAllTextAsync(file));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_LimitMeasuredInUtf8Bytes_RejectsByByteCount()
+    {
+        // "é" is one character but two UTF-8 bytes, so a one-byte limit rejects it.
+        var tool = new FsWriteFileTool(new PathSandbox(_root), maxContentBytes: 1);
+
+        var result = await tool.InvokeAsync(Args("""{ "path": "a.txt", "content": "é" }"""));
+
+        Assert.True(result.IsError);
+        Assert.False(File.Exists(Path.Combine(_root, "a.txt")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ContentExactlyAtLimit_Writes()
+    {
+        var tool = new FsWriteFileTool(new PathSandbox(_root), maxContentBytes: 2);
+
+        var result = await tool.InvokeAsync(Args("""{ "path": "a.txt", "content": "é" }"""));
+
+        Assert.False(result.IsError);
+        Assert.Equal("é", await File.ReadAllTextAsync(Path.Combine(_root, "a.txt")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_DefaultLimitOverTenMegabytes_ReturnsErrorAndCreatesNoFile()
+    {
+        var content = new string('a', 10 * 1024 * 1024 + 1);
+        var args = JsonSerializer.SerializeToElement(new { path = "big.txt", content });
+
+        var result = await _tool.InvokeAsync(args);
+
+        Assert.True(result.IsError);
+        Assert.False(File.Exists(Path.Combine(_root, "big.txt")));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_CancelledBeforeWrite_KeepsExistingFileAndLeavesNoTempFile()
+    {
+        var file = Path.Combine(_root, "a.txt");
+        await File.WriteAllTextAsync(file, "original");
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _tool.InvokeAsync(Args("""{ "path": "a.txt", "content": "new" }"""), cts.Token));
+
+        Assert.Equal("original", await File.ReadAllTextAsync(file));
+        Assert.Equal(["a.txt"], Directory.GetFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_CancelledBeforeCreate_CreatesNoFileAndNoTempFile()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _tool.InvokeAsync(Args("""{ "path": "a.txt", "content": "new" }"""), cts.Token));
+
+        Assert.Empty(Directory.GetFileSystemEntries(_root));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ExistingFileOverwritten_LeavesNoTempFile()
+    {
+        var file = Path.Combine(_root, "a.txt");
+        await File.WriteAllTextAsync(file, "original");
+
+        var result = await _tool.InvokeAsync(Args("""{ "path": "a.txt", "content": "new" }"""));
+
+        Assert.False(result.IsError);
+        Assert.Equal("new", await File.ReadAllTextAsync(file));
+        Assert.Equal(["a.txt"], Directory.GetFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
     private static JsonElement Args(string json) => JsonDocument.Parse(json).RootElement.Clone();
 }

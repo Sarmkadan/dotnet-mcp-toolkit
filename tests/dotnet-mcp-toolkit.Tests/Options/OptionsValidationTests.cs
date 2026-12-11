@@ -61,6 +61,16 @@ public sealed class OptionsValidationTests : IDisposable
         Assert.Equal("MaxListEntries", ex.ParamName);
     }
 
+    [Fact]
+    public void FileSystemOptions_MaxWriteFileBytesBelowOne_ThrowsArgumentOutOfRangeNamingProperty()
+    {
+        var options = new FileSystemOptions { Root = _root, MaxWriteFileBytes = 0 };
+
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(options.Validate);
+
+        Assert.Equal("MaxWriteFileBytes", ex.ParamName);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
