@@ -82,6 +82,67 @@ public class McpServerTests
     }
 
     [Fact]
+    public async Task RunAsync_InitializeWithOlderSupportedVersion_EchoesClientVersion()
+    {
+        // Arrange
+        var server = CreateServer();
+        var request = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        Assert.Equal("2024-11-05", response.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString());
+    }
+
+    [Fact]
+    public async Task RunAsync_InitializeWithUnknownVersion_ReturnsLatestSupportedVersion()
+    {
+        // Arrange
+        var server = CreateServer();
+        var request = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        Assert.Equal("2025-06-18", response.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString());
+    }
+
+    [Fact]
+    public async Task RunAsync_InitializeWithoutParams_ReturnsLatestSupportedVersion()
+    {
+        // Arrange
+        var server = CreateServer();
+        var request = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        Assert.Equal("2025-06-18", response.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString());
+    }
+
+    [Fact]
+    public async Task RunAsync_InitializeWithNonObjectParams_ReturnsInvalidParams()
+    {
+        // Arrange
+        var server = CreateServer();
+        var request = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":["2024-11-05"]}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        Assert.Equal(-32602, response.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(response.RootElement.TryGetProperty("result", out _));
+    }
+
+    [Fact]
     public async Task RunAsync_Ping_ReturnsEmptyObjectResult()
     {
         // Arrange

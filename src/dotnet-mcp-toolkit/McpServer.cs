@@ -14,6 +14,17 @@ internal sealed class McpServer : IMcpServer
     private const string _cancelledMethod = "notifications/cancelled";
     private const int _maxConcurrentRequests = 16;
 
+    /// <summary>
+    /// Protocol versions the server accepts from clients, newest first. The tools features used here are
+    /// identical across all of them.
+    /// </summary>
+    private static readonly HashSet<string> _supportedProtocolVersions = new(StringComparer.Ordinal)
+    {
+        _protocolVersion,
+        "2025-03-26",
+        "2024-11-05",
+    };
+
     private int _running;
 
     /// <summary>
@@ -211,12 +222,7 @@ internal sealed class McpServer : IMcpServer
         switch (request.Method)
         {
             case "initialize":
-                return JsonRpcMessages.Success(id, JsonSerializer.SerializeToElement(new
-                {
-                    protocolVersion = _protocolVersion,
-                    capabilities = new { tools = new { listChanged = false } },
-                    serverInfo = new { name = Name, version = Version },
-                }));
+                return Initialize(id, request.Params);
 
             case "ping":
                 return JsonRpcMessages.Success(id, JsonSerializer.SerializeToElement(new { }));
@@ -243,6 +249,38 @@ internal sealed class McpServer : IMcpServer
 
                 return JsonRpcMessages.Failure(id, JsonRpcErrorCodes.MethodNotFound, $"Method not found: {request.Method}");
         }
+    }
+
+    /// <summary>
+    /// Answers <c>initialize</c> by echoing the client's protocol version when supported, otherwise the latest one.
+    /// </summary>
+    /// <param name="id">Request id to echo.</param>
+    /// <param name="parameters">Request params; <see langword="null"/> when omitted.</param>
+    /// <returns>The initialize result, or an InvalidParams failure when params is not a JSON object.</returns>
+    private JsonRpcResponse Initialize(JsonElement? id, JsonElement? parameters)
+    {
+        if (parameters is { ValueKind: not JsonValueKind.Object })
+        {
+            return JsonRpcMessages.Failure(id, JsonRpcErrorCodes.InvalidParams, "initialize params must be an object");
+        }
+
+        var protocolVersion = _protocolVersion;
+
+        if (parameters is { } clientParameters &&
+            clientParameters.TryGetProperty("protocolVersion", out var requested) &&
+            requested.ValueKind == JsonValueKind.String &&
+            requested.GetString() is { } requestedVersion &&
+            _supportedProtocolVersions.Contains(requestedVersion))
+        {
+            protocolVersion = requestedVersion;
+        }
+
+        return JsonRpcMessages.Success(id, JsonSerializer.SerializeToElement(new
+        {
+            protocolVersion,
+            capabilities = new { tools = new { listChanged = false } },
+            serverInfo = new { name = Name, version = Version },
+        }));
     }
 
     private async Task<JsonRpcResponse> CallToolAsync(JsonRpcRequest request, CancellationToken cancellationToken)
