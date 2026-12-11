@@ -177,6 +177,7 @@ public sealed class McpServerBuilder
         AddTool(new GitLogTool(runner, options.MaxLogCount));
         AddTool(new GitDiffTool(runner));
         AddTool(new GitBlameTool(runner));
+        AddTool(new GitShowTool(runner));
 
         return this;
     }

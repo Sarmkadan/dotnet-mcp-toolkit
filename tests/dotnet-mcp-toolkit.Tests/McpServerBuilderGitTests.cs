@@ -12,11 +12,11 @@ public sealed class McpServerBuilderGitTests : IDisposable
     }
 
     [Fact]
-    public void AddGit_ValidRepository_RegistersFourGitTools()
+    public void AddGit_ValidRepository_RegistersFiveGitTools()
     {
         var builder = new McpServerBuilder("test", "1.0.0").AddGit(_repo.Root);
 
-        Assert.Equal(["git_blame", "git_diff", "git_log", "git_status"], builder.Tools.Select(t => t.Name).Order());
+        Assert.Equal(["git_blame", "git_diff", "git_log", "git_show", "git_status"], builder.Tools.Select(t => t.Name).Order());
     }
 
     [Fact]

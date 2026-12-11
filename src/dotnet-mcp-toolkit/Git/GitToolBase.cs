@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace DotnetMcpToolkit.Git;
 
@@ -10,6 +11,9 @@ namespace DotnetMcpToolkit.Git;
 /// </summary>
 public abstract class GitToolBase : IMcpTool
 {
+    // Revision names only: letters, digits and the punctuation used by ref syntax (HEAD~1, main^2, @{-1}, v1.0/x).
+    internal static readonly Regex RefPattern = new(@"^[A-Za-z0-9_./~^@{}-]+\z", RegexOptions.CultureInvariant);
+
     private readonly GitCommandRunner _runner;
 
     /// <summary>

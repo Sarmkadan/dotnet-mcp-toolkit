@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using DotnetMcpToolkit.FileSystem;
 
 namespace DotnetMcpToolkit.Git;
@@ -13,9 +12,6 @@ public sealed class GitDiffTool : GitToolBase
 {
     private const int _defaultContextLines = 3;
     private const int _maxContextLines = 20;
-
-    // Revision names only: letters, digits and the punctuation used by ref syntax (HEAD~1, main^2, @{-1}, v1.0/x).
-    private static readonly Regex _refPattern = new(@"^[A-Za-z0-9_./~^@{}-]+\z", RegexOptions.CultureInvariant);
 
     private static readonly JsonElement _inputSchema = JsonDocument.Parse("""
         {
@@ -85,7 +81,7 @@ public sealed class GitDiffTool : GitToolBase
         if (ToolArguments.GetString(arguments, "ref") is { Length: > 0 } revision)
         {
             // A leading '-' would be read as an option, so it is rejected together with any other unexpected character.
-            if (revision.StartsWith('-') || !_refPattern.IsMatch(revision))
+            if (revision.StartsWith('-') || !RefPattern.IsMatch(revision))
             {
                 gitArguments = null;
                 message = $"Invalid ref: {revision}";
