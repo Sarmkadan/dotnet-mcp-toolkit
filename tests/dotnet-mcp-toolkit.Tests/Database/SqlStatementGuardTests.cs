@@ -430,4 +430,70 @@ public sealed class SqlStatementGuardTests
 
         Assert.Equal(SqlStatementKind.Unknown, kind);
     }
+
+    [Theory]
+    // Writes hidden behind WITH, SELECT ... INTO, REPLACE, mixed case and unicode separators.
+    [InlineData("WITH x AS (SELECT 1) DELETE FROM t", false)]
+    [InlineData("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", false)]
+    [InlineData("WITH x AS (SELECT '(' AS a) SELECT * FROM x", true)]
+    [InlineData("WITH x AS (SELECT '))((' AS a) DELETE FROM t", false)]
+    [InlineData("WITH x AS (WITH y AS (SELECT ')(') SELECT * FROM y) DELETE FROM x", false)]
+    [InlineData("WITH x AS (WITH y AS (SELECT ')(') SELECT * FROM y) SELECT * FROM x", true)]
+    [InlineData("SELECT * INTO new_t FROM t", false)]
+    [InlineData("REPLACE INTO t VALUES(1)", false)]
+    [InlineData("InSeRt INTO t VALUES (1)", false)]
+    [InlineData("INSERT\u00A0INTO t VALUES (1)", false)]
+    [InlineData("SELECT\u00A0*\u00A0FROM\u00A0t", true)]
+    // Comment tricks. Nested and MySQL-executable comments, and "--" without a following space, are rejected rather than guessed at.
+    [InlineData("SELECT 1 -- x\n; DROP TABLE t", false)]
+    [InlineData("SELECT 1 /* ; */", true)]
+    [InlineData("SELECT 1 /* /* */ */", false)]
+    [InlineData("SELECT 1 /*!50000 DROP */", false)]
+    [InlineData("SELECT 1 --x", false)]
+    // Quoting tricks.
+    [InlineData("SELECT 'it''s' AS quoted", true)]
+    [InlineData("SELECT 'it''' ; DROP TABLE t", false)]
+    [InlineData("SELECT 'unterminated", false)]
+    [InlineData("SELECT [DROP] FROM t", true)]
+    [InlineData("SELECT `a;b` FROM t", true)]
+    [InlineData("SELECT $$ x $$", false)]
+    // Statement separators.
+    [InlineData("SELECT 1;", true)]
+    [InlineData("SELECT 1;;", false)]
+    [InlineData("SELECT 1; SELECT 2", false)]
+    // Locking clauses. "for_update" is one identifier, not the FOR UPDATE clause.
+    [InlineData("SELECT * FROM t FOR UPDATE", false)]
+    [InlineData("SELECT for_update FROM t", true)]
+    // Identifiers that contain statement keywords.
+    [InlineData("SELECT updated_at FROM insert_log", true)]
+    [InlineData("WITH insert_log AS (SELECT 1) SELECT * FROM insert_log", true)]
+    // Current behaviour, false positive: HasStatementKeyword rejects unquoted non-reserved words that match a statement keyword.
+    // A separate fix should accept these; they are pinned here so a change in behaviour is noticed.
+    [InlineData("SELECT call FROM calls", false)] // FALSE POSITIVE: column named "call"
+    [InlineData("SELECT copy FROM t", false)] // FALSE POSITIVE: column named "copy"
+    [InlineData("SELECT merge FROM t", false)] // FALSE POSITIVE: column named "merge"
+    [InlineData("SELECT exec FROM t", false)] // FALSE POSITIVE: column named "exec"
+    public void IsReadOnly_TrickyInput_MatchesExpected(string sql, bool expected)
+    {
+        var result = SqlStatementGuard.IsReadOnly(sql);
+
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("WITH x AS (SELECT 1) DELETE FROM t", SqlStatementKind.Write)]
+    [InlineData("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", SqlStatementKind.Write)]
+    [InlineData("InSeRt INTO t VALUES (1)", SqlStatementKind.Write)]
+    [InlineData("INSERT\u00A0INTO t VALUES (1)", SqlStatementKind.Write)]
+    // Classify reads only the leading keyword, so INTO and the second statement are IsReadOnly's job.
+    [InlineData("SELECT * INTO new_t FROM t", SqlStatementKind.Read)]
+    [InlineData("SELECT 1 -- x\n; DROP TABLE t", SqlStatementKind.Read)]
+    [InlineData("/*!50000 DROP */ SELECT 1", SqlStatementKind.Unknown)]
+    [InlineData("SELECT $$ x $$", SqlStatementKind.Unknown)]
+    public void Classify_TrickyInput_ReturnsExpectedKind(string sql, SqlStatementKind expected)
+    {
+        var kind = SqlStatementGuard.Classify(sql);
+
+        Assert.Equal(expected, kind);
+    }
 }
