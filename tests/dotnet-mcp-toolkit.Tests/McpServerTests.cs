@@ -263,6 +263,175 @@ public class McpServerTests
         Assert.Empty(transport.Written);
     }
 
+    [Theory]
+    [InlineData("""{"jsonrpc":"2.0","id":10,"method":"tools/call"}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":10,"method":"tools/call","params":[]}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":42}}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":""}}""")]
+    public async Task RunAsync_ToolsCallWithoutValidName_ReturnsMissingNameInvalidParams(string request)
+    {
+        // Arrange
+        var server = CreateServer(new FakeTool("known", _ => McpToolResult.Empty));
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        var error = response.RootElement.GetProperty("error");
+        Assert.Equal(10, response.RootElement.GetProperty("id").GetInt32());
+        Assert.Equal(-32602, error.GetProperty("code").GetInt32());
+        Assert.Equal("Missing required parameter: name", error.GetProperty("message").GetString());
+        Assert.False(response.RootElement.TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public async Task RunAsync_ToolsCallWithoutArguments_PassesNullToTool()
+    {
+        // Arrange
+        var tool = new FakeTool("echo", _ => McpToolResult.Empty);
+        var server = CreateServer(tool);
+        var request = """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo"}}""";
+
+        // Act
+        await RunWithMessagesAsync(server, request);
+
+        // Assert
+        Assert.Equal(1, tool.InvocationCount);
+        Assert.Null(tool.LastArguments);
+    }
+
+    [Fact]
+    public async Task RunAsync_ToolThrowsOperationCanceledWithoutServerCancellation_ReturnsIsErrorAndKeepsServing()
+    {
+        // Arrange
+        var tool = new FakeTool("gives-up", _ => throw new OperationCanceledException("tool gave up"));
+        var server = CreateServer(tool);
+        var call = """{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"gives-up"}}""";
+        var ping = """{"jsonrpc":"2.0","id":13,"method":"ping"}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, call, ping);
+
+        // Assert
+        Assert.Equal(2, transport.Written.Count);
+        using var callResponse = ParseWritten(transport, 0);
+        var result = callResponse.RootElement.GetProperty("result");
+        Assert.True(result.GetProperty("isError").GetBoolean());
+        Assert.Equal("tool gave up", result.GetProperty("content")[0].GetProperty("text").GetString());
+        using var pingResponse = ParseWritten(transport, 1);
+        Assert.Equal(13, pingResponse.RootElement.GetProperty("id").GetInt32());
+    }
+
+    [Fact]
+    public async Task RunAsync_ToolReturnsMultipleBlocks_SerialisesAllBlocksInOrder()
+    {
+        // Arrange
+        var tool = new FakeTool("multi", _ => new McpToolResult(
+        [
+            new McpContent(McpContent.TextType, "first"),
+            new McpContent(McpContent.TextType, "second"),
+            new McpContent(McpContent.TextType, "third"),
+        ]));
+        var server = CreateServer(tool);
+        var request = """{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"multi"}}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        var content = response.RootElement.GetProperty("result").GetProperty("content");
+        Assert.Equal(3, content.GetArrayLength());
+        Assert.Equal("first", content[0].GetProperty("text").GetString());
+        Assert.Equal("second", content[1].GetProperty("text").GetString());
+        Assert.Equal("third", content[2].GetProperty("text").GetString());
+        Assert.All(content.EnumerateArray(), block => Assert.Equal("text", block.GetProperty("type").GetString()));
+    }
+
+    [Fact]
+    public async Task RunAsync_ZeroId_EchoesIdAsZero()
+    {
+        // Arrange
+        var server = CreateServer();
+        var request = """{"jsonrpc":"2.0","id":0,"method":"ping"}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        Assert.Equal("0", response.RootElement.GetProperty("id").GetRawText());
+    }
+
+    [Fact]
+    public async Task RunAsync_LargeNumericId_EchoesIdExactly()
+    {
+        // Arrange
+        var server = CreateServer();
+        var request = """{"jsonrpc":"2.0","id":9007199254740993,"method":"ping"}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, request);
+
+        // Assert
+        using var response = ParseWritten(transport);
+        Assert.Equal("9007199254740993", response.RootElement.GetProperty("id").GetRawText());
+    }
+
+    [Fact]
+    public async Task RunAsync_BatchArray_ReturnsSingleInvalidRequestError()
+    {
+        // Arrange
+        var server = CreateServer();
+        var batch = """[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, batch);
+
+        // Assert
+        Assert.Single(transport.Written);
+        using var response = ParseWritten(transport);
+        Assert.Equal(JsonValueKind.Null, response.RootElement.GetProperty("id").ValueKind);
+        Assert.Equal(-32600, response.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public async Task RunAsync_CalledWhileAlreadyRunning_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        var server = CreateServer();
+        var blocking = new BlockingTransport();
+        using var cts = new CancellationTokenSource();
+        var first = server.RunAsync(blocking, cts.Token);
+        await blocking.ReadStarted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => server.RunAsync(new InMemoryTransport(new Queue<string>())));
+        await cts.CancelAsync();
+        await first;
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+    }
+
+    [Fact]
+    public async Task RunAsync_CalledAfterPreviousRunCompleted_ServesRequests()
+    {
+        // Arrange
+        var server = CreateServer();
+        await RunWithMessagesAsync(server);
+        var ping = """{"jsonrpc":"2.0","id":15,"method":"ping"}""";
+
+        // Act
+        var transport = await RunWithMessagesAsync(server, ping);
+
+        // Assert
+        Assert.Single(transport.Written);
+        using var response = ParseWritten(transport);
+        Assert.Equal(15, response.RootElement.GetProperty("id").GetInt32());
+    }
+
     /// <summary>
     /// Transport whose read never completes until the token passed to it is cancelled.
     /// </summary>

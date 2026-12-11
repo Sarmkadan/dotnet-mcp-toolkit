@@ -57,6 +57,44 @@ public class JsonRpcMessagesTests
         Assert.Equal(JsonRpcErrorCodes.InvalidRequest, error!.Code);
     }
 
+    // The tests below pin what TryParseRequest accepts today. Some of it (non-string/number ids, scalar params)
+    // is looser than JSON-RPC 2.0 section 4; these tests should change if that is tightened.
+    [Theory]
+    [InlineData("""{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":true,"method":"ping"}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":[1],"method":"ping"}""")]
+    public void TryParseRequest_IdOfObjectBoolOrArrayType_IsAccepted(string json)
+    {
+        var ok = JsonRpcMessages.TryParseRequest(json, out var request, out var error);
+
+        Assert.True(ok);
+        Assert.Null(error);
+        Assert.NotNull(request!.Id);
+    }
+
+    [Fact]
+    public void TryParseRequest_ExplicitNullId_IsTreatedAsNotification()
+    {
+        var json = """{"jsonrpc":"2.0","id":null,"method":"ping"}""";
+
+        var ok = JsonRpcMessages.TryParseRequest(json, out var request, out _);
+
+        Assert.True(ok);
+        Assert.Null(request!.Id);
+    }
+
+    [Fact]
+    public void TryParseRequest_ScalarParams_IsAccepted()
+    {
+        var json = """{"jsonrpc":"2.0","id":1,"method":"ping","params":5}""";
+
+        var ok = JsonRpcMessages.TryParseRequest(json, out var request, out var error);
+
+        Assert.True(ok);
+        Assert.Null(error);
+        Assert.Equal(JsonValueKind.Number, request!.Params!.Value.ValueKind);
+    }
+
     [Fact]
     public void Serialize_SuccessResponse_OmitsErrorAndWritesSingleLine()
     {
